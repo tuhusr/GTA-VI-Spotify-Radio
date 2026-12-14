@@ -47,7 +47,10 @@ impl Art {
     }
 
     /// Each link tick with the song's media properties (`key`: loud::key of the song).
-    pub fn tick(&mut self, props: &Props, key: &str) {
+    pub fn tick(&mut self, props: &Props, key: &str) { self.tick_with(key, || thumbnail(props)); }
+
+    /// Same, with the cover from `fetch` (called only when a read is due): iTunes (link.rs) saves its artwork to a file.
+    pub fn tick_with(&mut self, key: &str, fetch: impl FnOnce() -> windows::core::Result<Option<(u64, IRandomAccessStream)>>) {
         if !self.on { return; }
         if key != self.key {
             self.key = key.to_string();
@@ -62,7 +65,7 @@ impl Art {
         self.next += 1;
         // compared with what the wheel shows or is about to (icon.rs): a cover it could not make is asked for again
         let none = |last: bool| if last && crate::icon::art_target().is_some() { crate::icon::show_art(None); };
-        let r = thumbnail(props).and_then(|t| match t {
+        let r = fetch().and_then(|t| match t {
             None => Ok(None),
             Some((raw, stream)) => {
                 // the same bytes as the last decode, and that cover on the wheel: nothing to do
@@ -101,6 +104,21 @@ fn thumbnail(props: &Props) -> windows::core::Result<Option<(u64, IRandomAccessS
     let _ = reader.DetachStream(); // the reader must not close the stream when it goes
     let mut h: u64 = 0xcbf29ce484222325;
     for &b in &bytes { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+    Ok(Some((h, stream.cast()?)))
+}
+
+/// A picture file's bytes as a stream, with a hash of them (None: no file or an empty one). For iTunes' saved artwork.
+pub(crate) fn file_stream(path: &std::path::Path) -> windows::core::Result<Option<(u64, IRandomAccessStream)>> {
+    let Ok(bytes) = std::fs::read(path) else { return Ok(None) };
+    if bytes.is_empty() { return Ok(None); }
+    if bytes.len() as u64 > MAX_STREAM { return Err(windows::core::Error::new(windows::core::HRESULT(0x8007000Eu32 as i32), "artwork too big")); }
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in &bytes { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+    let stream = InMemoryRandomAccessStream::new()?;
+    let writer = DataWriter::CreateDataWriter(&stream)?;
+    writer.WriteBytes(&bytes)?;
+    writer.StoreAsync()?.join()?;
+    writer.DetachStream()?;
     Ok(Some((h, stream.cast()?)))
 }
 

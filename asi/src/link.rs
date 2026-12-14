@@ -123,6 +123,7 @@ struct Link {
     local_until: Option<Instant>,   // look for a local file's bar until then
     art: crate::art::Art,           // the album cover as the wheel icon (vi_radio.toml album_art, default off)
     diag: crate::diag::Diag,        // issue #11's diagnostics (logging only)
+    itunes: crate::itunes::Link,    // player = itunes: the helper process that talks to iTunes
 }
 
 /// How long a song with no track number is looked for in Spotify's bar as a local file.
@@ -159,8 +160,14 @@ fn run() {
                        next_read: Instant::now(), last_early: 0,
                        last_carrier: f32::NAN.to_bits(), last_sid: 0x10000, pause_on_start: true, start_check: None,
                        was_playing: false, loud, local: None, local_until: None,
-                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new() };
-    if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
+                       art: crate::art::Art::new(toml_bool(&toml, "album_art").unwrap_or(false)), diag: crate::diag::Diag::new(), itunes: crate::itunes::Link::new() };
+    if crate::player::itunes() {
+        log("link: player = itunes: the station plays iTunes (modified build)");
+    } else if l.loud.is_on() { crate::files::start(l.loud.file_keys()); } // local files measured before they play
+    // modified build: a fixed boost on top of the loudness matching, for a station that still sounds too quiet
+    // read again while the game runs (see the loop below): a saved change applies within ~2 s
+    let mut boost = Boost { db: f64::NAN, mtime: None, next: Instant::now() };
+    boost.apply(&toml);
     l.pause_on_start = toml_bool(&toml, "pause_on_start").unwrap_or(true);
     if l.pause_on_start { l.start_check = Some(Instant::now() + START_CHECK); } else { log("link: pause_on_start = false: Spotify playing outside the game is left alone"); }
     if toml_bool(&toml, "controller_skip").unwrap_or(true) { crate::pad::start(); } else { log("link: controller_skip = false: no skipping from the controller"); }
@@ -169,13 +176,14 @@ fn run() {
     log(if world { "link: world_radios = true: radios in the world tuned to the station play Spotify too" }
         else { "link: only the player's own radio plays Spotify, also while the game goes on playing it after they get out (world_radios = true adds radios in the world)" });
     while !STOP.load(Ordering::SeqCst) {
+        boost.poll();
         if let Err(e) = l.tick() {
             let s = format!("{e}");
             if s != l.last_err { log(&format!("link: media session error: {s}")); l.last_err = s; }
             l.mgr = None; // ask for the manager again
         }
         // issue #11's diagnostics: after the tick, so a slow look into Spotify never holds up its controls
-        l.diag.tick(&mut l.artists);
+        if !crate::player::itunes() { l.diag.tick(&mut l.artists); } // looks into Spotify's own window
         // next full tick in 0.25 s (a new song is seen within that), or at once when the player tunes to / away from our
         // station, when a new song's artists are due to be asked for again, or when its cover is due to be read
         for _ in 0..5 {
@@ -293,6 +301,10 @@ impl Link {
     }
 
     fn pause_spotify(&mut self) -> windows::core::Result<()> {
+        if crate::player::itunes() {
+            self.itunes.send("pause"); self.ours_playing = false; log("link: iTunes paused (unload)");
+            return Ok(());
+        }
         let mgr = match self.mgr.take() { Some(m) => m, None => Manager::RequestAsync()?.join()? };
         let sessions = mgr.GetSessions()?;
         for i in 0..sessions.Size()? {
@@ -358,6 +370,10 @@ impl Link {
         if crate::inject::feeding() && self.last_stats.elapsed() >= Duration::from_secs(30) {
             self.last_stats = Instant::now();
             log(&format!("inject: {}", crate::inject::stats()));
+        }
+        if crate::player::itunes() {
+            let via = if by_radio || !by_game { "" } else if own { " via=own" } else { " via=world" };
+            return self.tick_itunes(want, on, grace, via, skips);
         }
         if self.mgr.is_none() {
             if Instant::now() < self.next_mgr_try { return Ok(()); }
@@ -516,6 +532,84 @@ impl Link {
     }
 }
 
+impl Link {
+    /// tick() for `player = itunes` (modified build): the same station logic as Spotify's media session part, with
+    /// iTunes asked over COM (itunes.rs). No artist enrichment (iTunes' artist field is used as is) and no local-file
+    /// detection: every song is measured while it plays and turned down to the target (loud.rs).
+    fn tick_itunes(&mut self, want: bool, on: bool, grace: bool, via: &str, skips: Vec<(Instant, crate::pad::Skip)>) -> windows::core::Result<()> {
+        // iTunes through the helper process (itunes.rs): its last state, and commands it carries out within ~200 ms
+        let remote = self.itunes.state();
+        let Some(snap) = remote.as_ref().and_then(|r| r.snap.as_ref()) else {
+            if !skips.is_empty() { log("pad: skip ignored (iTunes is not running, or its helper is not up yet)"); }
+            if remote.is_some() { self.start_check = None; } // the helper answers: iTunes is not running
+            crate::dance::MUSIC.store(false, Ordering::Relaxed);
+            self.state(format!("ours={want} radio_on={on} itunes={}", if remote.is_some() { "not running" } else { "helper starting" }));
+            return Ok(());
+        };
+        let (title, artist, album, track_no) = (snap.title.clone(), snap.artist.clone(), snap.album.clone(), snap.track_no);
+        let mut playing = snap.playing;
+        let remote = remote.unwrap();
+        if let Some(until) = self.start_check {
+            if !playing || want {
+                self.start_check = None;
+            } else if Instant::now() >= until {
+                self.start_check = None;
+                log("link: iTunes was playing when the game started and could not be paused");
+            } else {
+                self.itunes.send("pause");
+                self.start_check = None;
+                playing = false;
+                log("link: iTunes was playing when the game started: paused (pause_on_start = false in vi_radio.toml keeps it playing)");
+            }
+        }
+        let mut sent = false;
+        for (at, k) in skips {
+            let what = if k == crate::pad::Skip::Next { "next song" } else { "previous song" };
+            if !crate::pad::fresh(at) { log(&format!("pad: {what} dropped (pressed too long ago)")); continue; }
+            if !want_now() { log("pad: skip ignored (the game is not playing the station)"); continue; }
+            sent = true;
+            self.itunes.send(if k == crate::pad::Skip::Next { "next" } else { "previous" });
+            log(&format!("link: {what} (controller)"));
+        }
+        if sent { return Ok(()); }
+        self.last_playing = playing;
+        crate::dance::MUSIC.store(playing, Ordering::Relaxed);
+        if want && !self.ours_playing { self.was_playing = playing; }
+        if want && playing { self.ours_playing = true; }
+        if want && !playing {
+            self.itunes.send("play"); self.ours_playing = true;
+        } else if !want && playing && self.ours_playing && !grace {
+            if self.was_playing && !self.pause_on_start {
+                self.ours_playing = false;
+                log("link: iTunes handed back playing (it was playing before the station took it)");
+            } else {
+                self.itunes.send("pause"); self.ours_playing = false;
+            }
+        } else if !want && !playing && self.ours_playing && !grace {
+            self.ours_playing = false;
+        }
+        if !title.is_empty() {
+            let raw = (title.clone(), artist.clone(), album.clone(), track_no);
+            if raw != self.raw {
+                self.raw = raw;
+                self.all = None;
+                self.read_since = None;
+                self.local = Some(true);
+                self.publish_song(&title, &artist);
+            }
+            let key = crate::loud::key(&title, &artist, &album);
+            // the helper saves each song's cover once; until it has, a read finds none and is tried again (art.rs)
+            let cover = self.itunes.cover_path(&remote, &key);
+            self.art.tick_with(&key, || match &cover { Some(p) => crate::art::file_stream(p), None => Ok(None) });
+            self.loud.tick(&key, &title, Some(true));
+            self.publish_song(&title, &artist);
+        }
+        self.state(format!("ours={want} radio_on={on}{via}{} itunes={} {title}",
+            if grace { " (grace)" } else { "" }, if playing { "playing" } else { "paused" }));
+        Ok(())
+    }
+}
+
 /// Immediately usable session metadata, with the full artist list substituted when it becomes available.
 fn song_text(title: &str, artist: &str, all: Option<&[String]>) -> (String, String) {
     let (title, feats) = split_features(title);
@@ -637,6 +731,34 @@ fn toml_bool(toml: &str, key: &str) -> Option<bool> {
 }
 
 /// A number setting (`local_files_lufs = -14`); last line wins.
+/// vi_radio.toml `volume_boost_db` (modified build): 0 to 18 dB on top of the loudness matching. Unlike the other
+/// settings it is read again while the game runs: the file is looked at every 2 s (its modified time only; read when
+/// that changed), so a saved change is heard within about 2 s.
+struct Boost { db: f64, mtime: Option<std::time::SystemTime>, next: Instant }
+
+impl Boost {
+    fn apply(&mut self, toml: &str) {
+        let db = toml_num(toml, "volume_boost_db").unwrap_or(0.0).clamp(0.0, 18.0);
+        if db == self.db { return; }
+        let first = self.db.is_nan();
+        self.db = db;
+        crate::inject::set_boost_db(db as f32);
+        if db > 0.0 || !first { log(&format!("link: volume_boost_db = {db:+.1} dB{}", if first { "" } else { " (changed while playing)" })); }
+    }
+
+    fn poll(&mut self) {
+        if Instant::now() < self.next { return; }
+        self.next = Instant::now() + Duration::from_secs(2);
+        let path = crate::our_dir().join("vi_radio.toml");
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime == self.mtime { return; }
+        let first = self.mtime.is_none();
+        self.mtime = mtime;
+        if first { return; } // the start-up read already applied this version
+        if let Ok(t) = std::fs::read_to_string(&path) { self.apply(&t); }
+    }
+}
+
 fn toml_num(toml: &str, key: &str) -> Option<f64> {
     toml_value(toml, key)?.parse::<f64>().ok().filter(|v| v.is_finite())
 }

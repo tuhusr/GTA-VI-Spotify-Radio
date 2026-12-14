@@ -8,6 +8,42 @@
 
 <h4 align="center">Your Spotify as a real station on GTA VI's radio wheel, played through the game's own audio</h4>
 
+> **This fork adds Apple Music (iTunes for Windows).** It is a modified build of
+> [c4k3ss/GTA-VI-Spotify-Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) v0.3.2. Everything below the
+> [Apple Music](#apple-music-this-fork) section is the original README; Spotify works exactly as it does there.
+
+## Apple Music (this fork)
+
+Put `player = itunes` in `vi_radio.toml` next to `vi_radio.asi`. The station is then called **Apple Music** and plays
+the iTunes app (the Microsoft Store version, `AppleInc.iTunes`).
+
+```toml
+player = itunes          # or: spotify (the default)
+album_art = true
+volume_boost_db = 0      # 0 to 18 dB on top of the loudness matching; applies about 2 s after you save
+```
+
+* **Song, artist and cover on the wheel**, live, like the Spotify station
+* **Follows the radio** - tune in and iTunes plays, tune away and it pauses about 5 s later. Skip songs the same way as
+  on the Spotify station (hold d-pad left, then B for next or X for previous)
+* **As loud as the game's stations** - iTunes has no loudness normalization and its audio arrives quiet, so each song
+  is measured while it plays and brought to the game's level (turned down, or raised by up to +24 dB). The levels are
+  kept in `vi_radio_loudness_itunes.txt`
+
+**How it works.** iTunes is not in Windows' media controls, so the mod talks to iTunes' COM interface
+(`iTunes.Application`). That interface is packaged COM and cannot be reached from the game's process or anything the
+game starts. The mod therefore starts a small helper, `rundll32 vi_radio.asi,vi_itunes <game PID>`, through Explorer,
+so it runs outside the game's process tree. The helper and the mod exchange three files in the mods folder:
+`vi_radio_itunes_state.txt`, `vi_radio_itunes_cmd.txt` and `vi_radio_itunes_cover.jpg`. The helper exits when the game
+does.
+
+**Differences from the original.** Self-update is switched off in this build (`asi/src/update.rs`, `UPDATES = false`),
+so an official release can't replace it. Install it by hand: build it (see
+[Building From Source](#building-from-source)) and copy `asi/target/release/vi_radio.dll` as `vi_radio.asi` into your
+mods folder with the game closed.
+
+Tested on larp-based VODKA v0.7.1 with the Xbox build 1.0.2.1, Windows 11 and iTunes from the Microsoft Store.
+
 <p align="center">
   <a href="#features">Features</a> •
   <a href="#screenshots">Screenshots</a> •

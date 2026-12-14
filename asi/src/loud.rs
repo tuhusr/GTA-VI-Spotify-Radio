@@ -26,6 +26,9 @@ const EARLY_S: f64 = 5.0;             // a first play measured less than this on
 const KEEP_S: f64 = 30.0;             // a local file measured at least this long is kept
 const LOG_S: f64 = 20.0;              // songs measured at least this long are logged
 const MAX_CUT: f64 = -24.0;           // dB
+/// The most a song is raised (dB): never with Spotify (its normalization is trusted); with iTunes (modified build)
+/// quiet songs are raised to the target too: under VODKA its captured audio came in ~20 dB low (2026-12-14).
+fn max_up() -> f64 { if crate::player::itunes() { 24.0 } else { 0.0 } }
 const KEEP_MAX: usize = 50_000;
 /// How fast our audio's gain follows target_db() (inject.rs).
 pub const RAMP_DB_PER_S: f32 = 8.0;
@@ -189,12 +192,12 @@ fn retarget(st: &State) {
         Some(true) => match st.meter.integrated() {
             None => st.start_db as f64,
             Some((lufs, secs)) => {
-                let m = (st.target - lufs).min(0.0);
+                let m = (st.target - lufs).min(max_up());
                 if secs < EARLY_S { m.min(st.start_db as f64) } else { m }
             }
         },
     };
-    TARGET_DB.store((db.clamp(MAX_CUT, 0.0) as f32).to_bits(), Ordering::Relaxed);
+    TARGET_DB.store((db.clamp(MAX_CUT, max_up()) as f32).to_bits(), Ordering::Relaxed);
 }
 
 // ---- the link thread's side ----
@@ -222,10 +225,16 @@ pub struct Loud {
 impl Loud {
     /// `on`: normalize_local_files; `target`: local_files_lufs.
     pub fn new(on: bool, target: f64) -> Self {
-        let path = crate::our_dir().join("vi_radio_loudness.txt");
+        let itunes = crate::player::itunes();
+        let path = crate::our_dir().join(if itunes { "vi_radio_loudness_itunes.txt" } else { "vi_radio_loudness.txt" });
         let kept = std::fs::read_to_string(&path).map(|t| parse(&t)).unwrap_or_default();
         let mut on = on;
-        if !on {
+        if itunes {
+            // iTunes has no -14 LUFS normalization of its own to rely on: every song is measured while it plays
+            // (link.rs treats each as a "local file") and turned down to the target
+            log(&format!("loud: iTunes: {}", if on { format!("every song measured while it plays and set to {target:.1} LUFS (quiet ones raised, loud ones lowered) ({} measured before)", kept.len()) }
+                else { "normalize_local_files = false: songs play as iTunes gives them".to_string() }));
+        } else if !on {
             log("loud: normalize_local_files = false: local files play as Spotify gives them");
         } else {
             let prefs = spotify_prefs().unwrap_or_default();
@@ -315,7 +324,7 @@ impl Loud {
             if self.kept.len() >= KEEP_MAX && !self.kept.contains_key(&key) { continue; }
             self.kept.insert(key.clone(), Kept { lufs, secs, file: true });
             if key == self.cur && self.known == Some(true) {
-                let gain = (self.target - lufs).clamp(MAX_CUT, 0.0);
+                let gain = (self.target - lufs).clamp(MAX_CUT, max_up());
                 { let mut st = state(); st.start_db = gain as f32; st.kept = true; retarget(&st); }
                 if self.on { log(&format!("loud: {}: measured from its file: {lufs:.1} LUFS: {gain:+.1} dB", self.title)); }
             }
@@ -325,8 +334,8 @@ impl Loud {
 
     /// A local file's gain before it is measured: its kept measurement's, or else what the median of the others needs.
     fn start_for(&self, key: &str) -> (f64, Option<Kept>) {
-        if let Some(&k) = self.kept.get(key) { return ((self.target - k.lufs).clamp(MAX_CUT, 0.0), Some(k)); }
-        (median(self.kept.values().map(|v| v.lufs)).map_or(0.0, |m| (self.target - m).clamp(MAX_CUT, 0.0)), None)
+        if let Some(&k) = self.kept.get(key) { return ((self.target - k.lufs).clamp(MAX_CUT, max_up()), Some(k)); }
+        (median(self.kept.values().map(|v| v.lufs)).map_or(0.0, |m| (self.target - m).clamp(MAX_CUT, max_up())), None)
     }
 }
 

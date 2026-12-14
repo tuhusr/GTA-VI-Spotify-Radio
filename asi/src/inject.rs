@@ -487,6 +487,12 @@ pub unsafe fn teardown() {
         HITS.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed), UNDERRUNS.load(Ordering::Relaxed), SKIPS.load(Ordering::Relaxed)));
 }
 
+/// vi_radio.toml `volume_boost_db` (modified build): the station's output gain in dB, 0 to +18.
+pub fn set_boost_db(db: f32) {
+    let g = 10f32.powf(db.clamp(0.0, 18.0) / 20.0);
+    GAIN.store(g.to_bits(), Ordering::SeqCst);
+}
+
 /// inject.py call vi_inject_gain <hex>: output gain in 1/1000 (0x3e8 = 1.0).
 #[no_mangle]
 pub unsafe extern "system" fn vi_inject_gain(p: *const u64) -> u32 {
@@ -509,7 +515,10 @@ pub fn stats() -> String {
 
 fn vol_file() -> std::path::PathBuf { crate::our_dir().join("vi_radio_spotify_volume.txt") }
 
-pub(crate) fn spotify_pids() -> Vec<u32> {
+/// The music app's processes (Spotify.exe, or iTunes.exe with `player = itunes`).
+pub(crate) fn spotify_pids() -> Vec<u32> { pids_of(crate::player::get().exe()) }
+
+pub(crate) fn pids_of(exe: &str) -> Vec<u32> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     let mut out = Vec::new();
@@ -521,7 +530,7 @@ pub(crate) fn spotify_pids() -> Vec<u32> {
         let mut ok = Process32FirstW(snap, &mut e) != 0;
         while ok {
             let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("Spotify.exe") { out.push(e.th32ProcessID); }
+            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(exe) { out.push(e.th32ProcessID); }
             ok = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);

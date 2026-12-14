@@ -4,7 +4,7 @@ version = "0.3.2"
 edition = "2021"
 description = "A Spotify station on GTA VI's radio wheel (Xbox build 1.0.2.1 under larp), played through the game's own audio"
 license = "MIT"
-repository = "https://github.com/c4k3ss/GTA-VI-Spotify-Radio"
+repository = "https://github.com/tuhusr/GTA-VI-Spotify-Radio"
 
 [features]
 # research exports for tools/inject.py `call` (memory dumps, text/native logs, watchpoints, the mixer recorder)
@@ -29,7 +29,9 @@ windows = { version = "0.62", features = ["Media_Control", "Foundation_Collectio
   "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Accessibility",
   "Win32_Networking_WinHttp", "Win32_Media_MediaFoundation", "Graphics_Imaging", "Storage_Streams",
   # audio device names (diag.rs)
-  "Win32_UI_Shell_PropertiesSystem"] }
+  "Win32_UI_Shell_PropertiesSystem",
+  # modified build: the iTunes helper is started through Explorer (itunes.rs), out of the game's process tree
+  "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
 # self-update (update.rs): the release JSON and the download's SHA-256
 serde_json = "1"

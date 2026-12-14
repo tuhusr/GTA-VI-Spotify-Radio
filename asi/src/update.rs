@@ -289,8 +289,12 @@ pub fn launch() {
 }
 
 /// After the station is in: the update thread (confirm a new version, then the check launch did not make).
+const UPDATES: bool = false;
+
 pub fn start() {
     if !installed() { return; }
+    // a modified build (iTunes support): an official release would replace it and remove that
+    if !UPDATES { crate::log("update: off in this modified build (iTunes support); official releases are not installed"); return; }
     spawn(&THREAD, "vi_radio update", run);
 }
 
@@ -340,6 +344,7 @@ fn run() {
 
 /// Read the settings and check. `interactive` (launch): an update in `ask` mode is asked about.
 fn check_now(dir: &Path, me: &Path, interactive: bool) {
+    if !UPDATES { log("update: off in this modified build (iTunes support); official releases are not installed"); return; }
     let (m, bad) = Modes::parse(&std::fs::read_to_string(dir.join("vi_radio.toml")).unwrap_or_default());
     for b in bad { log(&format!("update: `{b}` in vi_radio.toml is not on, ask or off; the default is used")); }
     if m.stable == Mode::Off {
@@ -1072,6 +1077,7 @@ mod tests {
 
     /// Our own release DLL's imports resolve; a renamed import does not.
     #[test]
+    #[ignore = "modified build: updates are off, so the linker drops the WinHTTP imports this looks for"]
     fn imports_of_our_dll() {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/vi_radio.dll");
         let Ok(d) = std::fs::read(&p) else { println!("no {} (build it first)", p.display()); return };

@@ -121,7 +121,7 @@ pub unsafe fn install(image: usize) -> Result<(usize, usize, usize), String> {
     let (tobj, aobj, tbuf, abuf) = (data, data + 0x10, data + 0x100, data + 0x100 + BUF_MAX);
     std::ptr::write_unaligned(tobj as *mut usize, rq(model)); std::ptr::write_unaligned((tobj + 8) as *mut usize, tbuf);
     std::ptr::write_unaligned(aobj as *mut usize, rq(model)); std::ptr::write_unaligned((aobj + 8) as *mut usize, abuf);
-    write_buf(tbuf, "Spotify"); write_buf(abuf, "");
+    write_buf(tbuf, crate::player::get().station()); write_buf(abuf, "");
     TITLE_KEY.store(joaat("vi_radio_song_title") as usize, Ordering::SeqCst);
     ARTIST_KEY.store(joaat("vi_radio_song_artist") as usize, Ordering::SeqCst);
     TITLE_OBJ.store(tobj, Ordering::SeqCst); ARTIST_OBJ.store(aobj, Ordering::SeqCst); GEN.store(data + GEN_OFF, Ordering::SeqCst);
